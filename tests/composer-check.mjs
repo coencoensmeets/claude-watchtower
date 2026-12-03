@@ -86,11 +86,12 @@ function liftConst(name) {
 const stubs = `
 const escapeHtml = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const OWNED_MODE_LABEL = { default: "Manual", auto: "Auto", plan: "Plan", acceptEdits: "Accept edits" };
+const OWNED_MODEL_LABEL = { default: "Default", fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" };
 let FEED = {};
 const ownedFor = (s) => FEED[s.sessionId] || {};
 const ICON = { check: "<svg/>", ask: "<svg/>", play: "<svg/>", stop: "<svg/>", compact: "<svg/>",
                file: "<svg/>", terminal: "<svg/>", discard: "<svg/>",
-               image: "<svg/>", camera: "<svg/>" };
+               image: "<svg/>", camera: "<svg/>", attach: "<svg/>" };
 const ownedAskCard = () => "<ASKCARD>";
 let IMAGES = {};
 const imagesFor = (id) => IMAGES[id] || [];
@@ -114,6 +115,7 @@ const { composer, modeBar, setFeed, setImages, sendBlockedReason, runsHere, queu
    ${liftConst("runsHere")}
    ${liftConst("wayIn")}
    ${lift("modeBar")}
+   ${lift("modelBar")}
    ${lift("queuedStrip")}
    ${lift("attachedStrip")}
    ${lift("agentDock")}
@@ -164,7 +166,7 @@ let failures = 0;
    its one caller behind, so every mode chip threw a ReferenceError on click and
    nothing said so. A syntax check cannot see that; this can. */
 const CALLED = [
-  "pickMode", "runsHere", "wayIn", "modeBar", "composer", "ownedAskCard", "sendAskAnswer",
+  "pickMode", "pickModel", "modelBar", "runsHere", "wayIn", "modeBar", "composer", "ownedAskCard", "sendAskAnswer",
   "askPicksFor", "ownedFor", "sendBlockedReason", "openAdoptDialog", "openNewMenu",
   "newSessionFolders", "pickNewFolder", "drawnStateOf", "sendMessage", "detailHeader", "queuedStrip",
   "stopButton", "showSnackbar", "attachedStrip", "agentDock", "imagesFor", "attachPicture", "picturesOn",
@@ -172,7 +174,7 @@ const CALLED = [
   "contextBar", "compactSession", "compactPct", "tokens", "terminalOnly", "knownCommand", "cmdMatches",
   "headerActions", "menuItemsFor", "openMenu",
   "wireDrop", "pathsOn", "pathOfUri", "dragCarriesFiles", "quotePath", "insertAtCaret",
-  "attachFile", "isPicture", "attachment",
+  "attachFile", "isPicture", "attachment", "attachAny", "filesOn",
   "choosePictures", "pictureInput", "fitPicture", "pictureButtons",
 ];
 
@@ -217,6 +219,14 @@ check("the stored mode reads as chosen", /data-mode="plan"[\s\S]{0,60}aria-press
 check("and says so by colour alone, with no tick beside it", !/chip__check|ICON.check|<svg/.test(bar));
 check("a session that is not ours has no mode to set",
   modeBar({ sessionId: "live", status: "idle", canSay: true, alive: true }) === "");
+check("the model sits beside the mode, every alias offered",
+  (bar.match(/data-model="/g) || []).length === 5);
+check("with Default chosen while none has been picked",
+  /data-model="default"[\s\S]{0,60}aria-pressed="true"/.test(bar));
+setFeed({ kept: { mode: "plan", model: "sonnet", modelId: "claude-sonnet-5-5" } });
+const picked = modeBar({ sessionId: "kept", status: "stopped" });
+check("a picked model reads as chosen, and names the id it resolved to",
+  /data-model="sonnet"[\s\S]{0,60}aria-pressed="true"[\s\S]{0,40}Running claude-sonnet-5-5/.test(picked));
 
 /* The rule the whole composer turns on, stated once: a session alive in a
    terminal is the only one the panel cannot run, because that terminal holds the
@@ -500,6 +510,10 @@ check("a dropped file says it was dropped",
   withImages("read this", [{ kind: "file", path: "/w/r.pdf" }])
     === "read this\n\n[Dropped file: /w/r.pdf]",
   withImages("read this", [{ kind: "file", path: "/w/r.pdf" }]));
+check("a file from the chooser says it was attached",
+  withImages("look", [{ kind: "file", via: "attach", path: "/w/data.csv" }])
+    === "look\n\n[Attached file: /w/data.csv]",
+  withImages("look", [{ kind: "file", via: "attach", path: "/w/data.csv" }]));
 check("both at once, a line each",
   withImages("", [{ kind: "image", path: "/w/p.png" }, { kind: "file", path: "/w/r.pdf" }])
     === "[Pasted image: /w/p.png]\n[Dropped file: /w/r.pdf]");

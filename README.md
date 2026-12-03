@@ -193,7 +193,7 @@ Everything below is the full reference: how each part works, and why it works th
 | [From your phone](#from-your-phone) | The code to scan, the key that guards it, and the port it keeps |
 | [Sending a message](#sending-a-message) | The composer, the unix socket behind it, and its three honest limits |
 | [Pasting a picture](#pasting-a-picture) | A screenshot pasted into the box, saved into the session's folder and sent as a path |
-| [Dropping a file](#dropping-a-file) | A file dragged onto the box types its path — or is saved and named, when the drag has no path to give |
+| [Dropping a file](#dropping-a-file) | A file dragged onto the conversation types its path — or is saved and named, when the drag has no path to give |
 | [The question it is asking](#the-question-it-is-asking) | The multiple-choice question a blocked session is standing at, read from the panel |
 | [Opening a session](#opening-a-session) | The native folder picker, and placing the folder it returns |
 | [Changes to files](#changes-to-files-in-the-conversation) | The patch a message carries, folded to a few lines, and the whole of it on a click |
@@ -378,7 +378,15 @@ That folder is inside your repository, and **git never sees it**: a screenshot p
 
 The upload starts on the paste rather than on Send, so the round trip happens while you are still writing the sentence about it. What is drawn above the box is the file as it stands — a thumbnail, and either the name it was saved as, `Saving…`, or why not — with **Remove** on each to leave one out. Sending waits for anything still saving rather than sending a path to a file that is not there yet, and a picture with nothing typed beside it is a message in its own right.
 
-Only what a browser puts on the clipboard as a picture is taken over: PNG, JPEG, GIF, WebP and BMP, up to 12 MB. A pasted picture the panel does not recognise is refused before it is uploaded, and the extension is decided by its type rather than by any name in the request. Pasting text is left entirely to the browser.
+Pictures take that route: PNG, JPEG, GIF, WebP and BMP, up to 12 MB, with the extension decided by the type rather than by any name in the request. Pasting text is left entirely to the browser.
+
+**Any other file goes too.** The paperclip beside the box opens the platform's own file chooser for any kind of file — a PDF, a log, a spreadsheet, a zip — and on a phone that is the sheet offering the photo library, the camera and the Files app. A file copied in a file manager and pasted into the box is taken the same way. A picture still goes the picture route with a thumbnail; a phone's HEIC, or a photo too big for that route, is redrawn as a JPEG first. Everything else is saved as a copy under its own name in `.claude/watchtower-files/`, up to 32 MB, the same folder a dropped file with no path of its own lands in, and goes out as a line of its own:
+
+```
+[Attached file: /home/you/project/.claude/watchtower-files/report.pdf]
+```
+
+The camera button stays pictures only, being a camera.
 
 > **Same gate as sending**, and for the same reason turned up a notch: this writes a file into a checkout. Loopback only, and off entirely under `--no-send`.
 
@@ -401,6 +409,8 @@ The path comes off the drag, not off the file: a browser hands over a dropped fi
 It keeps the name it was dropped under, because `read quarterly.pdf` tells the session something that `read drop-a1b2c3.bin` does not — but only the name: the directory part of it goes, anything outside `A–Z a–z 0–9 . _ -` becomes a dash, a leading dot cannot make the copy invisible in its own folder, and a long name is shortened here rather than erroring at the disk. A second drop of the same name is a second file and never an overwrite, since something already in the conversation may be pointing at the first. Unlike a paste, the kind is not checked — a paste is held to five picture types because that is all a clipboard should be offering, where a dropped file is whatever you meant the session to read — and it is bounded at 32 MB, which is a download rather than a screenshot.
 
 The one drop that fails is the drag that offers files and then has none, which the panel says rather than inventing a path for.
+
+**The box is not the only target.** A file held anywhere over the conversation rings the whole pane and says *Drop to attach to your message*, and letting go there does what letting go on the box does. The one difference is where a path goes: there is no caret where you let go, so it goes on the end of what is typed. This only happens on the Conversation tab, the one with a message box; the other tabs have nothing to send a file with.
 
 > **The path is the path on the machine running the browser.** Watch a session on another host and a dropped path means nothing to it — the panel has no way to tell, so it types what you dropped and leaves the reading of it to you.
 
@@ -551,6 +561,8 @@ Among the facts in the detail header is a pill for how much rope the session has
 > **Outside tmux there is deliberately no way to change it from here**, and the reason is worth recording. Nothing in a session's socket sets the mode — it takes a message and a rename, and that is all; `set_permission_mode` exists in Claude Code but only on the transports an SDK or the browser bridge speaks. That leaves pressing Shift+Tab, and the panel cannot aim a keypress at a *session*: X11 pairs windows, while a terminal window holds tabs and a VS Code window holds terminals. A press sent at a window lands in whichever tab has focus, which may be a different Claude — so the panel's own matcher regularly has two sessions behind one window id. Quietly loosening the wrong session's permissions is not a thing to get wrong occasionally, and a keypress the panel cannot verify (see the paragraph above) would do exactly that. It was built, tried, and taken out again.
 >
 > **What did become possible is narrower and sits elsewhere.** A session no process is holding can have its next turn *launched* by the panel, in a mode you pick — see [Turns run from the panel](#turns-run-from-the-panel). That is not changing a running session's mode; it is choosing the mode a turn starts in, which is the only form of the question that has an honest answer.
+
+**The model sits beside it.** A session the panel runs also gets a row of model chips next to the mode chips: **Default**, **Fable**, **Opus**, **Sonnet**, **Haiku**. They are Claude Code's own aliases, so each follows the newest model of its family, and **Default** is whatever your Claude Code settings pick. On a session the panel is holding, picking one sends `set_model` down its pipe, the same control request the SDK's `setModel` uses, and it applies from the next turn; the chip's tooltip then names the model id it resolved to. On one it is not holding, the pick is remembered and passed as `--model` when the panel next starts it. A terminal session gets no model chips: like the mode outside tmux, there is no channel into it that takes a model change.
 
 **State trace.** The strip under the detail header is that session's recent history, one coloured band per state, newest at the right. It answers the question a single status lamp cannot: has this been waiting for a while, is it churning between shell commands, or has it been quietly working the whole time. The strip scales to the session's own lifetime up to 30 minutes — the left label tells you the span.
 
@@ -1234,7 +1246,7 @@ The unit names no port and no host, so the service is on this install's remember
 | `tests/turn-check.py` | The queue behind a panel-run turn, and stopping one |
 | `tests/chat-check.mjs` | The change a message carries, drawn without a browser |
 | `tests/composer-check.mjs` | The composer's own template, drawn without a browser |
-| `tests/drop-check.mjs` | A file dropped on the box, in a real browser: the path typed in, and the copy saved when there is no path |
+| `tests/drop-check.mjs` | A file dropped on the box or anywhere on the conversation, in a real browser: the path typed in, and the copy saved when there is no path |
 | `claude-watchtower.service` | The systemd user unit, as a template that `server.py --install-service` fills in |
 | `docs/cleanup-plan.md` | The staged refactor this layout is partway through |
 
@@ -1393,6 +1405,7 @@ PANEL_URL=http://127.0.0.1:8787 node tests/ui-check.mjs
 | `POST /api/new-folder` | A fresh session in a folder chosen at a chooser on this machine. Takes no path — the body is ignored — and answers `cancelled` when nobody picked one; loopback only |
 | `POST /api/rename` | `{"sessionId": "...", "name": "..."}` — name a session yourself; an empty name puts its own name back |
 | `POST /api/end` | `{"sessionId": "...", "force": false}` — SIGTERM that session, or SIGKILL when `force`. Its row goes too unless pinned; the answer's `removed` says whether it did |
+| `POST /api/owned/model` | `{"sessionId": "...", "model": "default\|fable\|opus\|sonnet\|haiku"}` — the model a session the panel runs uses: sent live with `set_model` to a held one, from its next turn, and passed as `--model` when the panel next starts it; loopback only |
 | `POST /api/owned/mode` | `{"sessionId": "...", "mode": "default\|plan\|acceptEdits"}` — remember the mode the next panel-run turn uses; starts nothing; loopback only |
 | `POST /api/owned/sandbox` | `{"sessionId": "...", "on": true\|false}` — run a session the panel runs inside a container that can change only its own checkout, from its next start; restarts it now if it is held and between turns, and builds the image first if it has to. Refused for a session in a terminal and mid-turn; loopback only. `/api/state` says whether this machine can do it under `sandbox` |
 | `POST /api/owned/sandbox/lan` | `{"sessionId": "...", "allow": ["192.168.2.10", "10.0.0.0/24:22", "controller.local"]}` — replace the local addresses a boxed session may reach. Local addresses only (not the internet, not loopback, nothing wider than a /8); a host name is resolved on this computer each time the box starts. Restarts a running box between turns to apply it; refused mid-turn. Loopback only |

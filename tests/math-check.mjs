@@ -233,6 +233,10 @@ check("a dropped file that is a picture too",
   draws("[Dropped file: /home/me/plot.png]").includes('class="md-image"'));
 check("but a dropped file that is not stays the line it was",
   !draws("[Dropped file: /home/me/notes.txt]").includes("<img"));
+check("an attached picture is drawn too",
+  draws("[Attached file: /home/me/plot.png]").includes('class="md-image"'));
+check("and an attached file that is not a picture is left as text",
+  !draws("[Attached file: /home/me/report.pdf]").includes("<img"));
 
 console.log();
 console.log(failures ? `${failures} failed` : "all ok");

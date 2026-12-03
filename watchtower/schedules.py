@@ -344,7 +344,7 @@ def run_claude(task: dict) -> dict:
     pin_row(sid, {"sessionId": sid, "name": task["title"], "cwd": cwd, "startedAt": started,
                   "lastSeen": started, "version": None, "kind": "interactive"})
     owned = load_owned()
-    owned[sid] = {"mode": mode, "here": True}
+    owned[sid] = {**(owned.get(sid) or {}), "mode": mode, "here": True}
     save_owned(owned)
     ok, said = owned_say(sid, cwd, text, mode)
     return {"at": started, "ok": ok, "sessionId": sid,
