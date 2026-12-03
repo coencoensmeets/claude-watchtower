@@ -76,6 +76,12 @@ OWNED_MODES = ("default", "auto", "plan", "acceptEdits")
 # resumed keeps whatever it was in; this is only for one with no past.
 NEW_SESSION_MODE = "auto"
 CLI_MODES = {"default": "manual"}
+# The models a session the panel runs can be switched to, as Claude Code's own
+# aliases rather than ids: an alias follows the newest model of its family, so
+# the list does not go stale every release. `default` is no `--model` at all —
+# whatever the user's settings pick. Each is checked against Claude Code
+# 2.1.335, which answers a `set_model` for any of them with the id it resolved.
+OWNED_MODELS = ("default", "fable", "opus", "sonnet", "haiku")
 # A turn is a whole conversation turn, which can be minutes. Long, not endless.
 OWNED_SECONDS = 1800.0
 
@@ -176,6 +182,10 @@ def load_owned() -> dict[str, dict]:
         mode = str(value.get("mode") or OWNED_MODES[0])
         out[str(key)] = {"mode": mode if mode in OWNED_MODES else OWNED_MODES[0],
                          "here": bool(value.get("here"))}
+        # Only written down once one has been picked; no entry is `default`.
+        model = str(value.get("model") or "")
+        if model in OWNED_MODELS and model != "default":
+            out[str(key)]["model"] = model
     return out
 
 
@@ -198,6 +208,7 @@ def owned_state() -> dict[str, dict]:
         stopping = set(OWNED_STOPPING)
         compacting = {k: dict(v) for k, v in OWNED_COMPACT.items()}
         commands = {k: dict(v) for k, v in OWNED_COMMANDS.items()}
+        held_models = {k: v.get("modelId") for k, v in OWNED_PROCS.items() if v.get("modelId")}
     out: dict[str, dict] = {}
     boxed = load_sandboxed()
     with _OWNED_LOCK:
@@ -208,6 +219,10 @@ def owned_state() -> dict[str, dict]:
                        | set(compacting) | set(commands) | boxed):
         out[session_id] = {
             "mode": (kept.get(session_id) or {}).get("mode", OWNED_MODES[0]),
+            # The alias picked, and the id it resolved to on the held process —
+            # the second only once the session has answered a switch.
+            "model": (kept.get(session_id) or {}).get("model", "default"),
+            "modelId": held_models.get(session_id),
             # Adopted, as against merely having had a mode picked for it.
             "here": bool((kept.get(session_id) or {}).get("here")),
             "busy": session_id in busy,
@@ -547,7 +562,7 @@ def owned_name_itself(held: dict, said: str) -> None:
             "version": None, "kind": "interactive",
         })
     owned = load_owned()
-    owned[said] = {"mode": held.get("mode") or OWNED_MODES[0], "here": True}
+    owned[said] = {**(owned.get(said) or {}), "mode": held.get("mode") or OWNED_MODES[0], "here": True}
     save_owned(owned)
     held["named"].set()
 
@@ -900,6 +915,12 @@ def owned_reader(session_id: str, held: dict) -> None:
                 if isinstance(answered.get("mode"), str):
                     with _OWNED_LOCK:
                         held["mode"] = answered["mode"]
+                # A model switch answers with the id it landed on — and an
+                # unknown model is refused with the one still in force.
+                landed = answered.get("model") or (frame.get("response") or {}).get("model")
+                if isinstance(landed, str) and landed:
+                    with _OWNED_LOCK:
+                        held["modelId"] = landed
     except (OSError, ValueError):
         pass
     finally:
@@ -1039,6 +1060,7 @@ def owned_hold(session_id: str, cwd: str, mode: str) -> tuple[bool, str]:
         # Undocumented in --help, and the mechanism the official extension uses:
         # `stdio` means ask over this channel rather than at a terminal.
         "--permission-prompt-tool", "stdio",
+        *_model_args(session_id),
     ]
     boxed = is_sandboxed(session_id)
     proc, box, why = _spawn(argv, cwd, session_id, boxed)
@@ -1091,6 +1113,7 @@ def owned_new(cwd: str, mode: str, boxed: bool = False) -> tuple[str | None, str
         "--session-id", session_id,
         "--permission-mode", CLI_MODES.get(mode, mode),
         "--permission-prompt-tool", "stdio",
+        *_model_args(session_id),
     ]
     if boxed:
         set_sandboxed(session_id, True)
@@ -1154,7 +1177,8 @@ def owned_set_mode(session_id: str, mode: str) -> tuple[bool, str]:
     if mode not in OWNED_MODES:
         return False, f"The panel does not run turns in {mode!r}"
     owned = load_owned()
-    owned[session_id] = {"mode": mode, "here": bool((owned.get(session_id) or {}).get("here"))}
+    owned[session_id] = {**(owned.get(session_id) or {}), "mode": mode,
+                         "here": bool((owned.get(session_id) or {}).get("here"))}
     save_owned(owned)
     if not owned_running(session_id):
         return True, f"The next turn here runs in {mode}"
@@ -1170,6 +1194,45 @@ def owned_set_mode(session_id: str, mode: str) -> tuple[bool, str]:
         if held:
             held["mode"] = mode
     return True, f"Now running in {mode}"
+
+
+def _model_args(session_id: str) -> list[str]:
+    """`--model` for the model picked for this session, or nothing for the default."""
+    model = (load_owned().get(session_id) or {}).get("model")
+    return ["--model", model] if model and model != "default" else []
+
+
+def owned_set_model(session_id: str, model: str) -> tuple[bool, str]:
+    """Change the model. On a held session this takes effect from its next turn.
+
+    Sent as `set_model` down the held pipe — the control request the SDK's
+    `setModel` uses — which Claude Code applies between turns, not mid-answer.
+    Not held, it is remembered and passed as `--model` when the panel next
+    starts it.
+    """
+    if model not in OWNED_MODELS:
+        return False, f"The panel does not offer the model {model!r}"
+    owned = load_owned()
+    entry = {**(owned.get(session_id) or {})}
+    entry.setdefault("mode", OWNED_MODES[0])
+    entry.setdefault("here", False)
+    if model == "default":
+        entry.pop("model", None)
+    else:
+        entry["model"] = model
+    owned[session_id] = entry
+    save_owned(owned)
+    if not owned_running(session_id):
+        return True, f"The next turn here runs on {model}"
+    sent = owned_write(session_id, {
+        "type": "control_request",
+        "request_id": f"model-{uuid.uuid4()}",
+        # No model at all is how Claude Code is asked for its default.
+        "request": {"subtype": "set_model", **({} if model == "default" else {"model": model})},
+    })
+    if not sent:
+        return True, f"The next turn here runs on {model}"
+    return True, f"Switched to {model}"
 
 
 def owned_say(session_id: str, cwd: str, text: str, mode: str) -> tuple[bool, str]:
@@ -1327,7 +1390,7 @@ def owned_resume_held() -> None:
     stale = [key for key, entry in owned.items() if entry.get("here") and key not in pinned]
     if stale:
         for key in stale:
-            owned[key] = {"mode": owned[key].get("mode") or OWNED_MODES[0], "here": False}
+            owned[key] = {**owned[key], "mode": owned[key].get("mode") or OWNED_MODES[0], "here": False}
         save_owned(owned)
     for session_id, entry in owned.items():
         if not entry.get("here"):

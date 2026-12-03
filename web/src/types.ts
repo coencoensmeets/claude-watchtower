@@ -158,6 +158,10 @@ export interface Session {
     Only the handful of sessions the panel has ever run a turn for appear. */
 export interface Owned {
   mode: string;
+  /** The model alias picked for it — `default` when none has been. */
+  model: string;
+  /** The id that alias resolved to on the held process, once it has said. */
+  modelId: string | null;
   here: boolean;
   busy: boolean;
   since: number | null;

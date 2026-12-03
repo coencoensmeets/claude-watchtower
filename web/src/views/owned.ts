@@ -126,11 +126,34 @@ function modeBar(session) {
   if (!runsHere(session) && session.tmux && session.modeLive && app.feed.canSend) return tmuxModeBar(session);
   if (!runsHere(session) || !app.feed.canSend) return "";
   const owned = ownedFor(session);
-  return `<div class="mode-bar" role="group" aria-label="Permission mode">
+  return `<div class="mode-row">
+    <div class="mode-bar" role="group" aria-label="Permission mode">
       ${Object.keys(OWNED_MODE_LABEL).map((key) => `
         <button class="mode-chip md-state md-label-small" type="button" data-mode="${key}"
           aria-pressed="${String((owned.mode || "default") === key)}"
           data-mark="${key}">${escapeHtml(OWNED_MODE_LABEL[key])}</button>`).join("")}
+    </div>
+    ${modelBar(owned)}
+  </div>`;
+}
+
+/* The model, beside the mode and built the same way. Only for a session the
+   panel runs: a held one is switched over its pipe with `set_model`, which
+   lands on the next turn; one not held is started with `--model` next time.
+
+   The chip names the alias, which follows the newest model of its family; the
+   id it resolved to goes in the tooltip once the session has said what it is. */
+const OWNED_MODEL_LABEL = { default: "Default", fable: "Fable", opus: "Opus", sonnet: "Sonnet", haiku: "Haiku" };
+function modelBar(owned) {
+  const picked = owned.model || "default";
+  return `<div class="mode-bar mode-bar--model" role="group" aria-label="Model">
+      ${Object.keys(OWNED_MODEL_LABEL).map((key) => {
+        const title = key === picked && owned.modelId ? `Running ${owned.modelId}`
+          : key === "default" ? "Whatever your Claude Code settings pick" : `Switch to the newest ${OWNED_MODEL_LABEL[key]}`;
+        return `
+        <button class="mode-chip md-state md-label-small" type="button" data-model="${key}"
+          aria-pressed="${String(picked === key)}" title="${escapeHtml(title)}">${escapeHtml(OWNED_MODEL_LABEL[key])}</button>`;
+      }).join("")}
     </div>`;
 }
 
@@ -398,6 +421,46 @@ export function ownedAskCard(session, ask) {
     </div>`;
 }
 
+/* Picking a model, the same optimistic way as the mode below. */
+let modelPick = 0;
+
+export async function pickModel(session, chip) {
+  const model = chip.dataset.model;
+  const before = ownedFor(session).model || "default";
+  if (before === model) return;
+  const mine = ++modelPick;
+  const bar = chip.closest(".mode-bar");
+  const paint = (which) => {
+    for (const other of bar.querySelectorAll("[data-model]")) {
+      other.setAttribute("aria-pressed", String(other.dataset.model === which));
+    }
+  };
+  const remember = (which) => {
+    app.feed.owned = app.feed.owned || {};
+    app.feed.owned[session.sessionId] = { ...(app.feed.owned[session.sessionId] || {}), model: which, modelId: null };
+  };
+  paint(model);
+  remember(model);
+  try {
+    const response = await fetch("/api/owned/model", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ sessionId: session.sessionId, model }),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!data.ok && mine === modelPick) {
+      remember(before);
+      paint(before);
+      showSnackbar(data.message || "That model did not stick");
+    }
+  } catch (error) {
+    if (mine === modelPick) {
+      remember(before);
+      paint(before);
+      showSnackbar("Could not reach the server");
+    }
+  }
+}
+
 /* Picking a mode moves the chip now, not when the server gets back to us.
 
    It can afford to: the endpoint answers in single-digit milliseconds while the
@@ -595,9 +658,9 @@ function attachedStrip(session) {
         ${thumb}
         <span class="attached__name md-label-small md-mono"
           title="${escapeHtml(shot.path
-            ? (shot.kind === "file"
-               ? `${shot.path}\n\nA copy: the drag carried no path of its own.`
-               : shot.path)
+            ? (shot.kind !== "file" ? shot.path
+               : shot.via === "attach" ? `${shot.path}\n\nA copy, saved into the session's folder.`
+               : `${shot.path}\n\nA copy: the drag carried no path of its own.`)
             : state)}">${escapeHtml(state)}</span>
         <button class="button button--text md-state attached__drop" type="button"
           data-act="unattach" data-id="${escapeHtml(shot.id)}"
@@ -615,13 +678,13 @@ function attachedStrip(session) {
     </div>`;
 }
 
-/* The two ways in for a picture that is not on the clipboard: the platform's own
-   file chooser, and — on a phone — its own camera. Both are the browser's native
+/* The two ways in for something not on the clipboard: the platform's own file
+   chooser, for any kind of file, and — on a phone — its own camera. Both are the browser's native
    sheets rather than anything drawn here, so on iOS and Android you get the
    photo library, the camera and the files app you already know. */
 function pictureButtons() {
   return `<button class="button button--text md-state composer__pick" type="button"
-      data-act="pick-picture" title="Add a picture" aria-label="Add a picture">${ICON.image}</button>
+      data-act="pick-picture" title="Add a file or picture" aria-label="Add a file or picture">${ICON.attach}</button>
     <button class="button button--text md-state composer__pick composer__pick--camera" type="button"
       data-act="take-picture" title="Take a picture" aria-label="Take a picture">${ICON.camera}</button>
     <button class="button button--text md-state composer__pick composer__mic" type="button" hidden
@@ -669,7 +732,7 @@ export function composer(session) {
        : owned.running ? "Send it a message…"
        : "Type and it starts back up…")
     : away ? "Write here — it goes in as soon as it is listening…"
-    : queued ? "Queue a message for when it finishes, or Ctrl+Enter to send it now…" : "Send a message — drop a file to name it, paste or add a picture to send it…";
+    : queued ? "Queue a message for when it finishes, or Ctrl+Enter to send it now…" : "Send a message — drop a file to name it, paste or add a file to send it…";
   // The mode lives in the header, beside the session's name, so what is left in
   // this bar is only what belongs to sending: the way in, for a session that is
   // not ours yet, and the failure of the last turn if there was one.

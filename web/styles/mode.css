@@ -59,6 +59,12 @@
   .ctx__do svg { width: 16px; height: 16px; }
   .ctx__said { opacity: 0.9; }
   .ctx__said[data-bad="1"] { color: var(--md-sys-color-error); opacity: 1; }
+  /* The mode and the model side by side, wrapping onto a second line on a
+     narrow pane rather than squeezing either. */
+  .mode-row {
+    display: flex; flex-wrap: wrap; align-items: flex-start;
+    column-gap: var(--md-sys-spacing-2);
+  }
   .mode-bar {
     display: inline-flex; align-items: stretch;
     margin: var(--md-sys-spacing-2) 0 0;

@@ -33,6 +33,7 @@
 
 import { growField, setSayDraft, syncCmdBar } from "../main.js";
 import { ui } from "../state.js";
+import { detailPane } from "./dom.js";
 import { attachFile, attachPicture, isPicture } from "./images.js";
 import { showSnackbar } from "./snackbar.js";
 
@@ -111,25 +112,61 @@ export function insertAtCaret(field, text) {
   field.setSelectionRange(caret, caret);
 }
 
-/* The drop, wired onto the message box.
+/* What a drop does, wherever on the conversation it landed: a path is typed into
+   the box, and bytes with no path are saved and attached. */
+function takeDrop(event, field, session) {
+  const paths = pathsOn(event.dataTransfer);
+  if (paths.length) {
+    field.focus();
+    insertAtCaret(field, paths.map(quotePath).join(" "));
+    setSayDraft(session.sessionId, field.value);
+    growField(field);
+    syncCmdBar(session);
+    return;
+  }
+  // No path, so this came from somewhere that has none to give — Chrome's
+  // downloads, a mail client, an image on a page. The bytes are here though,
+  // so the file is saved into the session's folder and the message names the
+  // copy: a picture down the paste route, which has a thumbnail waiting for it,
+  // and anything else down the drop route.
+  const files = [...(event.dataTransfer.files || [])];
+  if (files.length) {
+    for (const file of files) {
+      if (isPicture(file)) attachPicture(session, file);
+      else attachFile(session, file);
+    }
+    return;
+  }
+  // A drag that offered files and then had none: nothing was dropped that the
+  // panel can either name or save.
+  showSnackbar("That drop carried nothing the panel could send");
+}
+
+/* The box the pane is showing now, and whose it is. Set on every render, since
+   the pane is redrawn under the listeners on it; the pane-wide drop reads it
+   and checks the box is still on the page before using it. */
+let current: { field: HTMLTextAreaElement; session: any } | null = null;
+
+const live = () => (current && current.field.isConnected && !current.field.disabled ? current : null);
+
+/* The drop, wired onto the message box. Dropping on the box itself puts a path
+   at the caret; dropping anywhere else on the conversation is handled by the
+   pane below and puts it at the end.
 
    `ui.droppingOnComposer` holds the pane still while a drag is over it: a poll
    landing mid-drag rebuilds the pane, and the box the file was dropped on would
    be gone by the time it landed. */
 export function wireDrop(field, session) {
+  current = { field, session };
   const enter = (event) => {
     if (!dragCarriesFiles(event.dataTransfer)) return;
     // Without preventDefault on dragover the browser navigates to the file on
     // the drop and the panel is simply gone.
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
-    ui.droppingOnComposer = true;
     field.classList.add("is-dropping");
   };
-  const leave = () => {
-    ui.droppingOnComposer = false;
-    field.classList.remove("is-dropping");
-  };
+  const leave = () => field.classList.remove("is-dropping");
   field.addEventListener("dragenter", enter);
   field.addEventListener("dragover", enter);
   field.addEventListener("dragleave", leave);
@@ -138,30 +175,46 @@ export function wireDrop(field, session) {
     if (!dragCarriesFiles(event.dataTransfer)) return;   // text: the browser's
     event.preventDefault();
     leave();
-    const paths = pathsOn(event.dataTransfer);
-    if (paths.length) {
-      field.focus();
-      insertAtCaret(field, paths.map(quotePath).join(" "));
-      setSayDraft(session.sessionId, field.value);
-      growField(field);
-      syncCmdBar(session);
-      return;
-    }
-    // No path, so this came from somewhere that has none to give — Chrome's
-    // downloads, a mail client, an image on a page. The bytes are here though,
-    // so the file is saved into the session's folder and the message names the
-    // copy: a picture down the paste route, which has a thumbnail waiting for it,
-    // and anything else down the drop route.
-    const files = [...(event.dataTransfer.files || [])];
-    if (files.length) {
-      for (const file of files) {
-        if (isPicture(file)) attachPicture(session, file);
-        else attachFile(session, file);
-      }
-      return;
-    }
-    // A drag that offered files and then had none: nothing was dropped that the
-    // panel can either name or save.
-    showSnackbar("That drop carried nothing the panel could send");
+    endPaneDrag();
+    takeDrop(event, field, session);
+  });
+}
+
+/* A file dropped anywhere on the conversation, not only on the box: the whole
+   pane lights up while one is held over it, and letting go anywhere there does
+   what letting go on the box does. Only while a message box is on screen —
+   the other tabs have nothing to send it with. Wired once: the pane element
+   stays, only what is inside it is redrawn. */
+function endPaneDrag() {
+  ui.droppingOnComposer = false;
+  detailPane.classList.remove("is-dropping-files");
+}
+
+export function wirePaneDrop() {
+  const over = (event) => {
+    if (!live() || !dragCarriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    ui.droppingOnComposer = true;
+    detailPane.classList.add("is-dropping-files");
+  };
+  detailPane.addEventListener("dragenter", over);
+  detailPane.addEventListener("dragover", over);
+  // Moving between children fires a leave on each; only leaving the pane counts.
+  detailPane.addEventListener("dragleave", (event) => {
+    if (!detailPane.contains(event.relatedTarget as Node)) endPaneDrag();
+  });
+  detailPane.addEventListener("dragend", endPaneDrag);
+  detailPane.addEventListener("drop", (event) => {
+    // The box took it already, or there is no box to give it to.
+    if (event.defaultPrevented) return;
+    const here = live();
+    if (!here || !dragCarriesFiles(event.dataTransfer)) return;
+    event.preventDefault();
+    endPaneDrag();
+    // Dropped away from the box, so there is no caret to aim at: the end of
+    // what has been typed is where it reads best.
+    here.field.setSelectionRange(here.field.value.length, here.field.value.length);
+    takeDrop(event, here.field, here.session);
   });
 }

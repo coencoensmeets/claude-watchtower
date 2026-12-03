@@ -197,7 +197,7 @@ export function renderMarkdown(text) {
   // Claude is told the path because a path is what every transport it has
   // takes; you sent a picture, so a picture is what you should see back.
   const withPasted = withMath.replace(
-    /^\[(Pasted image|Dropped file): ([^\]\n]+)\]$/gm,
+    /^\[(Pasted image|Dropped file|Attached file): ([^\]\n]+)\]$/gm,
     (all, label, path) => (showable(path) ? keep(picture(path, label)) : all));
 
   const inline = (raw) => {

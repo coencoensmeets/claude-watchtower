@@ -181,6 +181,57 @@ check("removing it clears the strip",
 
 if (saved && existsSync(saved)) rmSync(saved);
 
+/* ------------------------------------------- anywhere on the conversation */
+
+// Not only the box: a file held over the conversation lights the whole pane,
+// and letting go there does what letting go on the box does — a path goes on
+// the end of what is typed, wherever the caret was.
+const onPane = await evaluate(String.raw`(() => {
+  const field = document.querySelector("#sayField");
+  field.value = "and";
+  field.setSelectionRange(0, 0);
+  const spot = document.querySelector("#chatScroll");
+  const dt = new DataTransfer();
+  dt.setData("text/uri-list", "file:///tmp/elsewhere.log");
+  for (const type of ["dragenter", "dragover"]) {
+    spot.dispatchEvent(new DragEvent(type, { dataTransfer: dt, bubbles: true, cancelable: true }));
+  }
+  const lit = document.querySelector("#detailPane").classList.contains("is-dropping-files");
+  spot.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  const after = document.querySelector("#detailPane").classList.contains("is-dropping-files");
+  const value = document.querySelector("#sayField").value;
+  document.querySelector("#sayField").value = "";
+  return JSON.stringify({ lit, after, value });
+})()`);
+const pane = JSON.parse(onPane);
+check("a file held over the conversation lights the whole pane", pane.lit);
+check("and let go there, its path goes on the end of the message",
+  pane.value === "and /tmp/elsewhere.log ", JSON.stringify(pane.value));
+check("and the pane stops saying so once it lands", !pane.after);
+
+const PANE_NAME = `wt-pane-drop-${process.pid}.csv`;
+await evaluate(String.raw`(() => {
+  const spot = document.querySelector("#chatScroll");
+  const dt = new DataTransfer();
+  dt.items.add(new File(["a,b\n1,2\n"], ${JSON.stringify(PANE_NAME)}, { type: "text/csv" }));
+  spot.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  spot.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true }));
+  return true;
+})()`);
+let paneSaved = "";
+for (let tries = 0; tries < 30 && !paneSaved; tries++) {
+  await sleep(400);
+  paneSaved = await evaluate(String.raw`(() => {
+    const name = document.querySelector(".attached__item .attached__name");
+    if (!name || /saving/i.test(name.textContent)) return "";
+    return (name.title || name.textContent).split("\n")[0];
+  })()`);
+}
+check("a file with no path dropped on the conversation is saved and attached",
+  paneSaved.endsWith(PANE_NAME) && existsSync(paneSaved), paneSaved || "nothing appeared in the strip");
+await evaluate(`document.querySelector("[data-act='unattach']")?.click(); true`);
+if (paneSaved && existsSync(paneSaved)) rmSync(paneSaved);
+
 check("nothing threw while any of that happened", consoleErrors.length === 0,
   consoleErrors.slice(0, 3).join(" | "));
 

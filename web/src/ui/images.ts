@@ -63,9 +63,9 @@ export const imagesStamp = (sessionId) => imagesFor(sessionId)
    read as in the message and what the strip draws for it: a picture has a
    thumbnail and a name it does not have yet, a file has its name from the start
    and no picture to show. */
-const attachment = (kind, file, url) => ({
+const attachment = (kind, file, url, via = "drop") => ({
   id: `shot${++pasteSeq}`, kind, url, type: file.type, bytes: file.size,
-  path: "", name: kind === "file" ? file.name : "", failed: false, why: "",
+  path: "", name: kind === "file" ? file.name : "", failed: false, why: "", via,
 });
 
 function setSayImages(sessionId, list) {
@@ -134,7 +134,12 @@ export async function attachPicture(session, file) {
   if (imagesFor(sessionId).includes(shot)) refreshDetail();
 }
 
-/* Pictures from the platform's own chooser, and from its camera.
+/* Files from the platform's own chooser, and pictures from its camera.
+
+   The chooser takes any kind of file — a PDF, a log, a spreadsheet off a phone —
+   and each one goes the way its kind decides: a picture the paste route, with a
+   thumbnail, and anything else the drop route, as a named copy. The camera is
+   pictures only, being a camera.
 
    The inputs live on <body>, not in the composer: the pane is redrawn on every
    poll, and a phone's camera stays open for as long as it takes to frame the
@@ -148,9 +153,12 @@ function pictureInput(camera) {
   if (pictureInputs[key]) return pictureInputs[key];
   const input = document.createElement("input");
   input.type = "file";
-  input.accept = "image/*";
-  if (camera) input.setAttribute("capture", "environment");
-  else input.multiple = true;
+  if (camera) {
+    input.accept = "image/*";
+    input.setAttribute("capture", "environment");
+  } else {
+    input.multiple = true;
+  }
   // Off screen rather than display:none, which some mobile browsers will not
   // open a chooser for.
   input.style.cssText = "position:fixed;left:-1000px;top:0;width:1px;height:1px;opacity:0";
@@ -162,7 +170,7 @@ function pictureInput(camera) {
     // Cleared, so choosing the same file twice in a row is still a change.
     input.value = "";
     if (!sessionId) return;
-    for (const file of files) attachPicture({ sessionId }, await fitPicture(file));
+    for (const file of files) attachAny({ sessionId }, file);
   });
   document.body.appendChild(input);
   return (pictureInputs[key] = input);
@@ -172,6 +180,22 @@ export function choosePictures(session, camera) {
   const input = pictureInput(camera);
   input.dataset.session = session.sessionId;
   input.click();
+}
+
+/* One file from the chooser or the clipboard, sent the way its kind decides.
+
+   A picture the paste route takes goes there as it is. A phone's HEIC, or a
+   photo too big for that route, is redrawn as a JPEG first. Everything else —
+   SVG included, which redrawing would flatten — is saved as a copy under its
+   own name, the way a dropped file is. */
+const NEEDS_FITTING = /^image\/(heic|heif)$/i;
+
+export async function attachAny(session, file) {
+  const photo = NEEDS_FITTING.test(file.type) || /\.(heic|heif)$/i.test(file.name || "")
+    || (isPicture(file) && file.size > PASTE_MAX_BYTES);
+  const ready = photo ? await fitPicture(file) : file;
+  if (isPicture(ready) && ready.size <= PASTE_MAX_BYTES) attachPicture(session, ready);
+  else attachFile(session, ready, "attach");
 }
 
 /* A phone's photo is not a screenshot: it can be HEIC, and a 48-megapixel
@@ -209,13 +233,13 @@ async function fitPicture(file) {
    upload starts, the strip says where it got to, and Send waits for it. What
    differs is only that the name is known from the beginning, because this one
    came with one. */
-export async function attachFile(session, file) {
+export async function attachFile(session, file, via = "drop") {
   const sessionId = session.sessionId;
   if (file.size > DROP_MAX_BYTES) {
     showSnackbar(`That file is larger than ${Math.round(DROP_MAX_BYTES / (1024 * 1024))} MB`);
     return;
   }
-  const shot = attachment("file", file, "");
+  const shot = attachment("file", file, "", via);
   setSayImages(sessionId, [...imagesFor(sessionId), shot]);
   refreshDetail();
   const fail = (why) => { shot.failed = true; shot.why = why; };
@@ -250,9 +274,15 @@ export async function attachFile(session, file) {
 export const isPicture = (file) => PASTE_TYPES.has(file?.type);
 
 export function picturesOn(clipboard) {
+  return filesOn(clipboard).filter(isPicture);
+}
+
+/* Every file on the clipboard, pictures or not — a file copied in a file
+   manager arrives as one, and is as worth sending as a screenshot is. */
+export function filesOn(clipboard) {
   const items = [...(clipboard?.items || [])];
   return items
-    .filter((item) => item.kind === "file" && PASTE_TYPES.has(item.type))
+    .filter((item) => item.kind === "file")
     .map((item) => item.getAsFile())
     .filter(Boolean);
 }
@@ -267,8 +297,8 @@ function withImages(body, shots) {
   // Named for how it got here, because that is the difference the session might
   // care about: a pasted picture exists nowhere else, where a saved copy of a
   // dropped file came from somewhere you had a moment ago.
-  const lines = shots.map((shot) => shot.kind === "file"
-    ? `[Dropped file: ${shot.path}]` : `[Pasted image: ${shot.path}]`).join("\n");
+  const lines = shots.map((shot) => shot.kind !== "file" ? `[Pasted image: ${shot.path}]`
+    : shot.via === "attach" ? `[Attached file: ${shot.path}]` : `[Dropped file: ${shot.path}]`).join("\n");
   return body ? `${body}\n\n${lines}` : lines;
 }
 
@@ -285,7 +315,8 @@ export async function sendMessage(session, button, own = false, now = false) {
   // A path that has not been written yet would go out pointing at nothing, so
   // the send waits for the upload rather than racing it. It takes a moment.
   if (shots.some((shot) => !shot.path && !shot.failed)) {
-    showSnackbar("Give the picture a moment to save");
+    showSnackbar(shots.some((shot) => shot.kind === "file")
+      ? "Give the file a moment to save" : "Give the picture a moment to save");
     return;
   }
   const saved = shots.filter((shot) => shot.path);

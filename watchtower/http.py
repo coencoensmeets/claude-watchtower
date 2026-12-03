@@ -48,9 +48,9 @@ from watchtower.input import (
     deliver_later, end_process, is_loopback, say_to_session, session_listening,
 )
 from watchtower.owned import (
-    OWNED_ASK, OWNED_BUSY, OWNED_COMPACT, NEW_SESSION_MODE, OWNED_MODES, OWNED_QUEUE, _OWNED_LOCK,
+    OWNED_ASK, OWNED_BUSY, OWNED_COMPACT, NEW_SESSION_MODE, OWNED_MODELS, OWNED_MODES, OWNED_QUEUE, _OWNED_LOCK,
     answer_from_panel, load_owned, owned_clear, owned_hold, owned_interrupt, owned_new,
-    owned_queued, owned_release, owned_resume, owned_running, owned_say, owned_send_now, owned_set_mode,
+    owned_queued, owned_release, owned_resume, owned_running, owned_say, owned_send_now, owned_set_mode, owned_set_model,
     owned_unqueue, save_owned,
 )
 from watchtower.past import past_session, past_sessions
@@ -1048,7 +1048,7 @@ class Handler(BaseHTTPRequestHandler):
         owned = load_owned()
         mode = (owned.get(past_id) or {}).get("mode") or read_permission_mode(past_id, cwd)
         mode = mode if mode in OWNED_MODES else OWNED_MODES[0]
-        owned[past_id] = {"mode": mode, "here": True}
+        owned[past_id] = {**(owned.get(past_id) or {}), "mode": mode, "here": True}
         save_owned(owned)
         up, said = owned_hold(past_id, cwd, mode)
         self._json({"ok": True, "sessionId": past_id, "running": up,
@@ -1356,7 +1356,8 @@ class Handler(BaseHTTPRequestHandler):
                     # back up — into the mode you left it in, not into the
                     # default, which is what dropping the whole record had it
                     # doing.
-                    owned[session_id] = {"mode": owned[session_id].get("mode") or OWNED_MODES[0],
+                    owned[session_id] = {**owned[session_id],
+                                         "mode": owned[session_id].get("mode") or OWNED_MODES[0],
                                          "here": False}
                     save_owned(owned)
                 # Stopping is also removing. Only a pinned row is worth keeping
@@ -1490,6 +1491,20 @@ class Handler(BaseHTTPRequestHandler):
             return
         ok, message = owned_set_mode(session_id, mode)
         self._json({"ok": ok, "message": message, "mode": mode}, 200 if ok else 400)
+
+    @route("POST", "/api/owned/model")
+    def _post_owned_model(self, payload: dict, session_id: str) -> None:
+        # Like the mode: remembered for the next start, and sent live to a
+        # session the panel is holding, where it applies from the next turn.
+        if not config.SAY_ENABLED:
+            self._json({"ok": False, "message": OFF_HERE}, 403)
+            return
+        model = str(payload.get("model") or "")
+        if model not in OWNED_MODELS:
+            self._json({"ok": False, "message": f"The panel does not offer the model {model!r}"}, 400)
+            return
+        ok, message = owned_set_model(session_id, model)
+        self._json({"ok": ok, "message": message, "model": model}, 200 if ok else 400)
 
     @route("POST", "/api/owned/sandbox")
     def _post_owned_sandbox(self, payload: dict, session_id: str) -> None:
@@ -1774,6 +1789,7 @@ class Handler(BaseHTTPRequestHandler):
         # picked for it. Manual: the one that asks, now that asking works.
         owned = load_owned()
         owned[session_id] = {
+            **(owned.get(session_id) or {}),
             "mode": (owned.get(session_id) or {}).get("mode") or OWNED_MODES[0],
             "here": True,
         }
@@ -1929,7 +1945,7 @@ class Handler(BaseHTTPRequestHandler):
         ok, said = owned_say(made, cwd, router.first_message(text, plan), mode)
         if ok:
             owned = load_owned()
-            owned[made] = {"mode": mode, "here": True}
+            owned[made] = {**(owned.get(made) or {}), "mode": mode, "here": True}
             save_owned(owned)
         title = clean_name(payload.get("title"))
         if title:
@@ -2060,7 +2076,7 @@ class Handler(BaseHTTPRequestHandler):
             # the session was nobody's, so the moment the status left `stopped`
             # the row lost its mode chips and offered to hand to Watchtower a
             # session it was in the middle of running.
-            owned[session_id] = {"mode": mode, "here": True}
+            owned[session_id] = {**(owned.get(session_id) or {}), "mode": mode, "here": True}
             save_owned(owned)
         self._json({"ok": ok, "message": message, "mode": mode}, 200 if ok else 409)
 
@@ -2112,7 +2128,7 @@ class Handler(BaseHTTPRequestHandler):
                 # looking unpressed in the meantime invites a second press —
                 # which would queue a second compaction behind the first.
                 OWNED_COMPACT[session_id] = {"at": time.time(), "running": True}
-            owned[session_id] = {"mode": mode, "here": True}
+            owned[session_id] = {**(owned.get(session_id) or {}), "mode": mode, "here": True}
             save_owned(owned)
             message = "Compacting — it summarises the conversation and carries on from that"
         self._json({"ok": ok, "message": message}, 200 if ok else 409)

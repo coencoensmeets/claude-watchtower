@@ -16,8 +16,8 @@ import { openRoute, refreshRouteEnabled, routeEnabled } from "./ui/route.js";
 import { backButton, barNudge, barNudgeIcon, barNudgeLink, barNudgeText, barSupporting, chipSet, control, detailPane, endScrim, hitClosest, hitElement, itemsButton, linkChip, linkChipText, listEmpty, panes, pickBar, pickClear, pickCount, pickGroup, sessionList, settingsButton } from "./ui/dom.js";
 import { duration, escapeHtml, shorten, tokens } from "./ui/format.js";
 import { ICON, hostOf } from "./ui/icons.js";
-import { attachPicture, choosePictures, dropImage, imagesFor, imagesStamp, picturesOn, sendMessage } from "./ui/images.js";
-import { wireDrop } from "./ui/dropped.js";
+import { attachAny, choosePictures, dropImage, filesOn, imagesFor, imagesStamp, sendMessage } from "./ui/images.js";
+import { wireDrop, wirePaneDrop } from "./ui/dropped.js";
 import { stopVoice, wireVoice } from "./ui/voice.js";
 import { closeSessionMenu, menuIsOpen, openMenu, sessionMenu } from "./ui/menu.js";
 import { onLongPress } from "./ui/press.js";
@@ -35,7 +35,7 @@ import { IDENTIFY_NOTE, commentIsOpen, draftsReady, markCommented, paintTrace, p
 import { closeDiff, fetchGit, gitPanel, gitStamp, historyPanel, wireGit } from "./views/git.js";
 import { closeItem, fetchGitlab, forgeName, gitlabPanel, gitlabStamp, wireGitlab } from "./views/gitlab.js";
 import { openItems, paintItems } from "./views/items.js";
-import { askPicksFor, compactPct, composer, detailHeader, ownedFor, pickMode, pickTmuxMode, runsHere, sendAskAnswer } from "./views/owned.js";
+import { askPicksFor, compactPct, composer, detailHeader, ownedFor, pickMode, pickModel, pickTmuxMode, runsHere, sendAskAnswer } from "./views/owned.js";
 import { fetchPlan, openPlan, planScrim } from "./views/plan.js";
 import { fetchUpdate, openUpdate, updateScrim } from "./views/update.js";
 import { aboutPanel } from "./views/usage.js";
@@ -1584,6 +1584,10 @@ sessionList.addEventListener("drop", (event) => {
 // been standing still and has a poll's worth of news to catch up on.
 sessionList.addEventListener("dragend", () => { if (dragging) endDrag(); });
 
+// A file dropped anywhere on the conversation goes with the message, not only
+// one dropped on the box. See ui/dropped.ts.
+wirePaneDrop();
+
 /* The keyboard route to the same move: alt with an arrow, on the row itself.
    One step is one block, so a row steps over a whole group rather than into it —
    the same rule the drag follows. */
@@ -1963,14 +1967,14 @@ function renderDetail(force = false) {
       cmdOff = false;
       syncCmdBar(session);
     });
-    // Ctrl-V of a screenshot. Only a paste carrying a picture is taken over —
-    // text falls through to the browser, which is better at pasting text than
-    // anything written here would be.
+    // Ctrl-V of a screenshot, or of a file copied in a file manager. Only a
+    // paste carrying a file is taken over — text falls through to the browser,
+    // which is better at pasting text than anything written here would be.
     field.addEventListener("paste", (event) => {
-      const pictures = picturesOn(event.clipboardData);
-      if (!pictures.length) return;
+      const files = filesOn(event.clipboardData);
+      if (!files.length) return;
       event.preventDefault();
-      for (const picture of pictures) attachPicture(session, picture);
+      for (const file of files) attachAny(session, file);
     });
     // And a file dragged in from a file manager, which types its path. The rest
     // of it is in ui/dropped.ts, including why a drop can name a file where a
@@ -2098,6 +2102,10 @@ function renderDetail(force = false) {
   // from here is launched with it. Hence no waiting state and no confirmation.
   for (const chip of detailPane.querySelectorAll("[data-mode]")) {
     chip.addEventListener("click", () => pickMode(session, chip));
+  }
+  // The model, the same way: remembered, and sent live to a held session.
+  for (const chip of detailPane.querySelectorAll("[data-model]")) {
+    chip.addEventListener("click", () => pickModel(session, chip));
   }
   // A terminal session in tmux: picking presses Shift+Tab there.
   for (const chip of detailPane.querySelectorAll("[data-tmux-mode]")) {
