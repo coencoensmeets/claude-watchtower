@@ -150,6 +150,8 @@ const { composer, modeBar, setFeed, setImages, sendBlockedReason, runsHere, queu
    ${lift("quotePath")}
    ${lift("insertAtCaret")}
    ${lift("withImages")}
+   ${liftConst("sizeOf")}
+   ${lift("progressOf")}
    return { pathOfUri, pathsOn, dragCarriesFiles, quotePath, insertAtCaret, withImages,
             composer, modeBar, runsHere, queuedStrip, stopButton, terminalAction, attachedStrip,
             agentDock, contextBar, clearOffer,
@@ -423,9 +425,9 @@ setImages({ kept: [
   { id: "shot2", url: "blob:two", path: "", name: "", failed: false },
 ] });
 const withPictures = composer({ sessionId: "kept", status: "idle" });
-check("every pasted picture is drawn", (withPictures.match(/attached__item/g) || []).length === 2);
+check("every pasted picture is drawn", (withPictures.match(/<li class="attached__item/g) || []).length === 2);
 check("a saved one is named by the file it went to", /paste-a\.png/.test(withPictures));
-check("one still going up says so", /Saving…/.test(withPictures));
+check("one still going up says so", /Uploading 0%/.test(withPictures));
 check("each has a way to leave it out",
   /data-act="unattach" data-id="shot1"/.test(withPictures) &&
   /data-act="unattach" data-id="shot2"/.test(withPictures));
@@ -482,11 +484,23 @@ setImages({ kept: [
 ] });
 const withFiles = composer({ sessionId: "kept", status: "idle" });
 check("a dropped file waits in the strip like a picture",
-  (withFiles.match(/attached__item/g) || []).length === 2);
+  (withFiles.match(/<li class="attached__item/g) || []).length === 2);
 check("with a glyph rather than a thumbnail it has not got",
   /attached__thumb--file/.test(withFiles) && !/<img/.test(withFiles));
-check("it is named while it saves, because it came with a name",
-  /big\.zip — saving…/.test(withFiles));
+check("it is named while it goes up, because it came with a name",
+  /big\.zip/.test(withFiles) && /attached__item--busy/.test(withFiles));
+setImages({ kept: [{ id: "shot1", kind: "file", url: "", path: "", name: "big.zip", bytes: 30 * 1024 * 1024, sent: 0.42 }] });
+const goingUp = composer({ sessionId: "kept", status: "idle" });
+check("one going up says how far it has got",
+  /Uploading 42% of 30 MB/.test(goingUp) && /attached__bar" style="width:42%"/.test(goingUp));
+setImages({ kept: [{ id: "shot1", kind: "file", url: "", path: "", name: "big.zip", sent: 1, arrived: true }] });
+check("and once it has all left, that the panel is saving it",
+  /Saving…/.test(composer({ sessionId: "kept", status: "idle" })));
+setImages({ kept: [{ id: "shot1", kind: "file", url: "", path: "", name: "big.zip", failed: true, why: "Could not reach the panel" }] });
+const fileFailed = composer({ sessionId: "kept", status: "idle" });
+check("a file that failed keeps its name and says why, with no bar left",
+  /big\.zip/.test(fileFailed) && /role="alert">Could not reach the panel/.test(fileFailed) &&
+  !/attached__bar/.test(fileFailed) && !/attached__item--busy/.test(fileFailed));
 check("and the strip calls them files, not pictures", /2 files go with this message/.test(withFiles));
 setImages({ kept: [
   { id: "shot1", kind: "image", url: "blob:one", path: "/w/p.png", name: "p.png" },

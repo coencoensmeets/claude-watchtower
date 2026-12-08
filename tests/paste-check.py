@@ -16,12 +16,14 @@ A failure prints the case and exits 1.
 """
 
 import base64
+import io
 import json
 import os
 import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -47,6 +49,11 @@ def check(what: str, ok: bool, note: str = "") -> None:
 
 
 # --------------------------------------------------------------- the write
+
+def body(data: bytes):
+    """A file as the helper is handed one: something to read, and how much."""
+    return io.BytesIO(data), len(data)
+
 
 work = tempfile.mkdtemp(prefix="watchtower-paste-")
 # The list of folders to sweep is the user's own; this run keeps its own.
@@ -124,7 +131,7 @@ check("while a folder with a fresh picture in it is kept",
 # downloads has no path on the drag at all, so the panel writes a copy the
 # session can read — and everything worth checking about that write is the name,
 # which is the one part of it that came off a request.
-ok, dropped, message = S.save_dropped_file(work, "notes.txt", base64.b64encode(b"hello").decode())
+ok, dropped, message = S.save_dropped_file(work, "notes.txt", *body(b"hello"))
 check("a dropped file with no path is written", ok, message)
 check("into the session's folder, apart from the pictures",
       dropped.startswith(str(Path(work) / ".claude" / "watchtower-files")), dropped)
@@ -132,34 +139,74 @@ check("with the bytes that came off the drag", ok and Path(dropped).read_bytes()
 check("under the name it was dropped as, which is what the message will read",
       Path(dropped).name == "notes.txt", dropped)
 
-ok2, again, _ = S.save_dropped_file(work, "notes.txt", base64.b64encode(b"second").decode())
+ok2, again, _ = S.save_dropped_file(work, "notes.txt", *body(b"second"))
 check("a second drop of the same name is a second file, not an overwrite",
       ok2 and again != dropped and Path(dropped).read_bytes() == b"hello", again)
 check("and it keeps the extension while it is at it", again.endswith(".txt"), again)
 
-_, escaped, _ = S.save_dropped_file(work, "../../etc/pass wd.txt", base64.b64encode(b"x").decode())
+_, escaped, _ = S.save_dropped_file(work, "../../etc/pass wd.txt", *body(b"x"))
 check("a name that tried to be a path is only ever a name",
       Path(escaped).parent == Path(work) / ".claude" / "watchtower-files", escaped)
 check("and what is left of it cannot be a separator", "/" not in Path(escaped).name, escaped)
-_, hidden, _ = S.save_dropped_file(work, ".bashrc", base64.b64encode(b"x").decode())
+_, hidden, _ = S.save_dropped_file(work, ".bashrc", *body(b"x"))
 check("a name cannot make the copy invisible in its own folder",
       not Path(hidden).name.startswith("."), hidden)
-_, unnamed, _ = S.save_dropped_file(work, "???", base64.b64encode(b"x").decode())
+_, unnamed, _ = S.save_dropped_file(work, "???", *body(b"x"))
 check("a name with nothing usable left in it still lands as something",
       Path(unnamed).name == "dropped-file", unnamed)
-_, longname, _ = S.save_dropped_file(work, "a" * 400 + ".log", base64.b64encode(b"x").decode())
+_, longname, _ = S.save_dropped_file(work, "a" * 400 + ".log", *body(b"x"))
 check("a very long name is shortened here rather than erroring at the disk",
       len(Path(longname).name) <= S.DROP_NAME_MAX and longname.endswith(".log"),
       Path(longname).name)
 
-bad, _, why = S.save_dropped_file(work, "big.bin", "A" * ((S.DROP_MAX_BYTES + 1024) * 4 // 3))
-check("one larger than the drop ceiling is refused rather than written", not bad, why)
-bad, _, why = S.save_dropped_file(work, "empty.bin", "")
+untouched = io.BytesIO(b"x" * 16)
+bad, _, why = S.save_dropped_file(work, "big.bin", untouched, S.DROP_MAX_BYTES + 1)
+check("one larger than the drop ceiling is refused rather than written",
+      not bad and untouched.tell() == 0, why)
+bad, _, why = S.save_dropped_file(work, "empty.bin", io.BytesIO(b""), 0)
 check("an empty drop is refused", not bad, why)
+
+# The file is copied as it arrives, so the size of it is never the size of
+# anything held in memory — which is the whole reason the ceiling can be high.
+class Trickle:
+    """A body that hands over far less than asked for, as a socket does."""
+    def __init__(self, data: bytes) -> None:
+        self.data, self.at, self.biggest = data, 0, 0
+    def read(self, count: int) -> bytes:
+        chunk = self.data[self.at:self.at + min(count, 70_000)]
+        self.at += len(chunk)
+        self.biggest = max(self.biggest, count)
+        return chunk
+
+big = os.urandom(3 * 1024 * 1024 + 17)
+trickle = Trickle(big)
+ok4, streamed, _ = S.save_dropped_file(work, "clip.mp4", trickle, len(big))
+check("a file arriving in pieces is put together whole",
+      ok4 and Path(streamed).read_bytes() == big, streamed)
+check("and is never asked for in one piece", trickle.biggest <= S.DROP_CHUNK_BYTES, str(trickle.biggest))
+check("with no part file left beside it",
+      not list(Path(streamed).parent.glob("*.part")))
+
+# Stopped half way — removed in the browser, or the connection went. What had
+# arrived is not left under the name the session would have been told to read.
+bad, _, why = S.save_dropped_file(work, "cut-short.mp4", io.BytesIO(b"only this much"), 5000)
+check("one that stops part-way is refused and says so", not bad and "one piece" in why, why)
+check("and leaves nothing behind, under its own name or a part file's",
+      not (S.drop_dir(work) / "cut-short.mp4").exists()
+      and not list(S.drop_dir(work).glob("*.part")))
+
+# A disk with no room is found out before the first byte, not at the last.
+real_usage = S.shutil.disk_usage
+S.shutil.disk_usage = lambda where: type("U", (), {"free": 1024})()
+unread = io.BytesIO(b"x" * 4096)
+bad, _, why = S.save_dropped_file(work, "nowhere.bin", unread, 4096)
+S.shutil.disk_usage = real_usage
+check("a file the disk has no room for is refused before it is read",
+      not bad and unread.tell() == 0 and "room" in why, why)
 # A pasted picture is held to a list of kinds because a screenshot is the only
 # thing a clipboard should be offering. A dropped file is not: what was dropped
 # is what the session is being asked to read.
-ok3, script, _ = S.save_dropped_file(work, "install.sh", base64.b64encode(b"#!/bin/sh\n").decode())
+ok3, script, _ = S.save_dropped_file(work, "install.sh", *body(b"#!/bin/sh\n"))
 check("a dropped file is not judged by its kind, unlike a paste",
       ok3 and script.endswith(".sh"), script)
 
@@ -206,30 +253,56 @@ check("the endpoint refuses what is not a picture", code == 400, str(data))
 code, data = post({"sessionId": "s1", "mime": "image/png", "data": "A" * (S.POST_MAX_BYTES + 1024)})
 check("a body too big for any screenshot is turned away", code == 413, str(data))
 
-# The other endpoint: the drop that had no path, which is the same write with a
-# name on it instead of a kind.
-code, data = post({"sessionId": "s1", "name": "report.pdf",
-                   "data": base64.b64encode(b"%PDF-1.4").decode()}, "/api/drop-file")
+# The other endpoint: the drop that had no path. Its body is the file itself,
+# and the session and the name are on the address.
+def drop(session: str, name: str, data: bytes, claim: int | None = None) -> tuple[int, dict]:
+    query = urllib.parse.urlencode({"sessionId": session, "name": name})
+    request = urllib.request.Request(f"{base}/api/drop-file?{query}", method="POST", data=data,
+                                     headers={"Content-Type": "application/octet-stream"})
+    if claim is not None:
+        request.add_header("Content-Length", str(claim))
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status, json.loads(response.read() or b"{}")
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read() or b"{}")
+
+
+code, data = drop("s1", "report.pdf", b"%PDF-1.4")
 check("the drop endpoint saves and answers with the path",
       code == 200 and bool(data.get("path")), str(data))
 check("and what it answers with is a file that is there, named as dropped",
       bool(data.get("path")) and Path(data["path"]).exists()
-      and Path(data["path"]).name == "report.pdf", str(data.get("path")))
-code, data = post({"sessionId": "nobody", "name": "report.pdf",
-                   "data": base64.b64encode(b"x").decode()}, "/api/drop-file")
+      and Path(data["path"]).name == "report.pdf"
+      and Path(data["path"]).read_bytes() == b"%PDF-1.4", str(data.get("path")))
+# Past the ceiling that JSON bodies have, because this one is not read whole.
+roomy = os.urandom(S.POST_MAX_BYTES + 4096)
+code, data = drop("s1", "roomy.bin", roomy)
+check("a file bigger than any JSON body the panel takes goes through",
+      code == 200 and Path(data.get("path") or "/nonexistent").stat().st_size == len(roomy), str(data)[:200])
+code, data = drop("nobody", "report.pdf", b"x" * 300_000)
 check("a session the panel does not know has nowhere to put a drop either",
-      code == 404, str(data))
-code, data = post({"sessionId": "s1", "name": "big.bin",
-                   "data": "A" * (S.POST_MAX_BYTES + 1024)}, "/api/drop-file")
-check("a body past the one ceiling every POST has is turned away", code == 413, str(data))
+      code == 404 and "folder" in str(data.get("message")), str(data))
+code, data = drop("s1", "nothing.bin", b"")
+check("an empty body is refused by name", code == 400 and "empty" in str(data.get("message")), str(data))
+
+# A length past the ceiling is refused on the header alone. Asked over a bare
+# socket, because the point is that the body is never sent or waited for.
+import socket  # noqa: E402
+with socket.create_connection(httpd.server_address, timeout=10) as raw:
+    raw.sendall(f"POST /api/drop-file?sessionId=s1&name=huge.bin HTTP/1.1\r\nHost: x\r\n"
+                f"Content-Length: {S.DROP_MAX_BYTES + 1}\r\n\r\n".encode())
+    answer = raw.recv(4096).decode(errors="replace")
+check("a file past the ceiling is turned away before any of it is read",
+      " 413 " in answer.split("\r\n")[0], answer.split("\r\n")[0])
+check("and nothing of it was started on disk", not list(S.drop_dir(work).glob("*.part")))
 
 # The gate is the same as sending's, because saving a picture is part of sending.
 config.SAY_ENABLED = False
 code, data = post({"sessionId": "s1", "mime": "image/png",
                    "data": base64.b64encode(PIXEL).decode()})
 check("with sending off, nothing is written either", code == 403, str(data))
-code, data = post({"sessionId": "s1", "name": "notes.txt",
-                   "data": base64.b64encode(b"x").decode()}, "/api/drop-file")
+code, data = drop("s1", "notes.txt", b"x")
 check("and a drop is refused on the same terms", code == 403, str(data))
 
 httpd.shutdown()

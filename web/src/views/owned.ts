@@ -6,7 +6,7 @@ import { displaySince, stateKeyOf } from "../sessions/state.js";
 import { app, chat, ui } from "../state.js";
 import { clockOf, duration, escapeHtml, shorten, tokens } from "../ui/format.js";
 import { ICON } from "../ui/icons.js";
-import { imagesFor } from "../ui/images.js";
+import { imagesFor, progressOf } from "../ui/images.js";
 import { showSnackbar } from "../ui/snackbar.js";
 import { headerActions, sendBlockedReason, traceFor } from "./chat.js";
 import { plan } from "./plan.js";
@@ -645,26 +645,33 @@ function attachedStrip(session) {
   const shots = imagesFor(session.sessionId);
   if (!shots.length) return "";
   const rows = shots.map((shot) => {
-    // A dropped file knows its name before it is saved, so it is named while it
-    // saves rather than being a nameless row that says "Saving…".
-    const state = shot.failed ? shot.why
-      : shot.path ? shot.name
-      : shot.name ? `${shot.name} — saving…`
-      : "Saving…";
+    // Two lines while there is something to say about it: what it is, and under
+    // that how far it has got or why it failed. The second line is never cut
+    // short — a name can lose its tail, but "42%" and the reason it did not
+    // save are the things being looked for.
+    const going = progressOf(shot);
+    const name = shot.name || (shot.kind === "file" ? "File" : "Picture");
+    const state = shot.failed ? (shot.why || "It could not be saved") : going.label;
     const thumb = shot.url
       ? `<img class="attached__thumb" src="${escapeHtml(shot.url)}" alt="">`
       : `<span class="attached__thumb attached__thumb--file">${ICON.file}</span>`;
-    return `<li class="attached__item${shot.failed ? " attached__item--failed" : ""}">
+    return `<li class="attached__item${shot.failed ? " attached__item--failed" : ""}${
+        going.busy ? " attached__item--busy" : ""}" data-shot="${escapeHtml(shot.id)}">
         ${thumb}
-        <span class="attached__name md-label-small md-mono"
-          title="${escapeHtml(shot.path
-            ? (shot.kind !== "file" ? shot.path
-               : shot.via === "attach" ? `${shot.path}\n\nA copy, saved into the session's folder.`
-               : `${shot.path}\n\nA copy: the drag carried no path of its own.`)
-            : state)}">${escapeHtml(state)}</span>
+        <span class="attached__text">
+          <span class="attached__name md-label-small md-mono"
+            title="${escapeHtml(shot.path
+              ? (shot.kind !== "file" ? shot.path
+                 : shot.via === "attach" ? `${shot.path}\n\nA copy, saved into the session's folder.`
+                 : `${shot.path}\n\nA copy: the drag carried no path of its own.`)
+              : name)}">${escapeHtml(name)}</span>
+          ${state ? `<span class="attached__state md-label-small"${
+            shot.failed ? ' role="alert"' : ""}>${escapeHtml(state)}</span>` : ""}
+        </span>
         <button class="button button--text md-state attached__drop" type="button"
           data-act="unattach" data-id="${escapeHtml(shot.id)}"
-          title="Leave this out of the message">Remove</button>
+          title="${going.busy ? "Stop the upload and leave this out" : "Leave this out of the message"}">Remove</button>
+        ${going.busy ? `<span class="attached__bar" style="width:${going.percent}%"></span>` : ""}
       </li>`;
   }).join("");
   // "picture" while they all are, which is the common case and the more precise

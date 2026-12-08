@@ -153,7 +153,7 @@ for (let tries = 0; tries < 30 && !saved; tries++) {
     const row = document.querySelector(".attached__item");
     if (!row) return "";
     const name = row.querySelector(".attached__name");
-    if (/saving/i.test(name.textContent)) return "";
+    if (row.classList.contains("attached__item--busy")) return "";
     return (name.title || name.textContent).split("\n")[0];
   })()`);
 }
@@ -223,7 +223,7 @@ for (let tries = 0; tries < 30 && !paneSaved; tries++) {
   await sleep(400);
   paneSaved = await evaluate(String.raw`(() => {
     const name = document.querySelector(".attached__item .attached__name");
-    if (!name || /saving/i.test(name.textContent)) return "";
+    if (!name || name.closest(".attached__item--busy")) return "";
     return (name.title || name.textContent).split("\n")[0];
   })()`);
 }

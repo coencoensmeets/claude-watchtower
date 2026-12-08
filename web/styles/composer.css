@@ -238,7 +238,21 @@
   /* One that did not save says so in the colour errors are said in here, and
      keeps its thumbnail: it is still recognisably the thing you pasted. */
   .attached__item--failed { border-color: var(--md-sys-color-error); }
-  .attached__item--failed .attached__name { color: var(--md-sys-color-error); }
+  .attached__item--failed .attached__state { color: var(--md-sys-color-error); }
+  /* The name over what is happening to it. The name may lose its tail to an
+     ellipsis; the line under it wraps instead, because a percentage or the
+     reason it failed is what the row is being read for. */
+  .attached__text { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+  .attached__state { color: var(--md-sys-color-on-surface-variant); max-width: 32ch;
+    font-variant-numeric: tabular-nums; }
+  /* How much has gone up, along the bottom edge of the row. */
+  .attached__item--busy { position: relative; overflow: hidden; }
+  .attached__bar {
+    position: absolute; left: 0; bottom: 0; height: 3px; min-width: 3px;
+    background: var(--md-sys-color-primary);
+    transition: width 160ms linear;
+  }
+  @media (prefers-reduced-motion: reduce) { .attached__bar { transition: none; } }
   .attached__thumb {
     flex: none; width: 40px; height: 40px; object-fit: cover;
     border-radius: var(--md-sys-shape-corner-small);
