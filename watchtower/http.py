@@ -60,7 +60,7 @@ from watchtower.sandbox import (
     set_sandboxed, set_secret,
 )
 from watchtower.paste import (DROP_MAX_BYTES, PASTE_MAX_BYTES, POST_MAX_BYTES,
-                              save_dropped_file, save_pasted_image)
+                              save_dropped_file, save_pasted_image, size_words)
 from watchtower.plan import read_plan
 from watchtower.listen import address_candidates, chosen_address, set_address, valid_host
 from watchtower.wslnet import allow_port, phone_reach
@@ -92,14 +92,46 @@ from watchtower.windows import (
 # A table rather than a chain of `if path ==`: it is the same dispatch, but the
 # set of routes is a value the panel can look at rather than control flow.
 ROUTES: dict[tuple[str, str], str] = {}
+# The POSTs whose body the handler reads for itself; see route().
+RAW_ROUTES: set[tuple[str, str]] = set()
 
 
-def route(method: str, path: str):
-    """Register the method below as the handler for one exact path."""
+class _Counted:
+    """A request body being read, which knows how much of it has been.
+
+    What is left unread decides what happens to the connection afterwards, and
+    whether the reading stopped because the other end did.
+    """
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+        self.taken = 0
+        self.broken = False
+
+    def read(self, count: int) -> bytes:
+        try:
+            chunk = self.stream.read(count)
+        except OSError:
+            self.broken = True
+            raise
+        if not chunk:
+            self.broken = True
+        self.taken += len(chunk)
+        return chunk
+
+
+def route(method: str, path: str, raw: bool = False):
+    """Register the method below as the handler for one exact path.
+
+    `raw` is for a POST whose body is not JSON to be read whole — a file, which
+    the handler reads off the socket itself and takes no arguments for.
+    """
     def mark(handler):
         if (method, path) in ROUTES:
             raise RuntimeError(f"{method} {path} is already handled by {ROUTES[(method, path)]}")
         ROUTES[(method, path)] = handler.__name__
+        if raw:
+            RAW_ROUTES.add((method, path))
         return handler
     return mark
 
@@ -391,6 +423,11 @@ class Handler(BaseHTTPRequestHandler):
         handler = ROUTES.get(("POST", path))
         if not handler:
             self._send(404, b"not found", "text/plain")
+            return
+        if ("POST", path) in RAW_ROUTES:
+            # The body is a file, and too big to be read before deciding what to
+            # do with it: the handler takes it off the socket a chunk at a time.
+            getattr(self, handler)()
             return
         # Read once here rather than in every handler: they all want the body,
         # and all but a couple want the session it names.
@@ -1449,33 +1486,94 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._json({"ok": True, "path": saved, "message": message})
 
-    @route("POST", "/api/drop-file")
-    def _post_drop_file(self, payload: dict, session_id: str) -> None:
+    # How long the panel waits for the next piece of a file before deciding no
+    # more is coming. A slow link keeps sending; a dead one does not, and
+    # without this it would hold a thread and a half-written file for ever.
+    UPLOAD_QUIET_SECONDS = 60.0
+
+    def _discard(self, length: int) -> None:
+        """Read a body nobody wants and throw it away.
+
+        A browser that is refused while it is still sending reports a broken
+        connection, not the refusal — so the body is taken to the end first and
+        the answer, with its reason, is what arrives.
+        """
+        remaining = length
+        try:
+            while remaining > 0:
+                chunk = self.rfile.read(min(remaining, 1024 * 1024))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+        except OSError:
+            pass
+        if remaining:
+            self.close_connection = True
+
+    @route("POST", "/api/drop-file", raw=True)
+    def _post_drop_file(self) -> None:
         # A dropped file usually needs none of this: it has a path already and
-        # the message names it where it lies. This is the drop that came out of a
-        # browser's downloads or a mail client, which hands over the bytes and no
-        # path at all — so the panel writes a copy the session can read and names
-        # that. Same gate as a paste, and for the same reason: it is a write into
-        # somebody's checkout, made only to be named in a message.
-        if not config.SAY_ENABLED:
-            self._json({"ok": False, "message": "Sending is off because the panel is not bound "
-                                                "to loopback"}, 403)
-            return
-        if payload.get("oversize"):
-            self._json({"ok": False, "message": f"That file is larger than "
-                                                f"{DROP_MAX_BYTES // (1024 * 1024)} MB"}, 413)
-            return
-        session = self._session_by_id(session_id)
-        cwd = str((session or {}).get("cwd") or (kept_rows().get(session_id) or {}).get("cwd") or "")
-        if not cwd:
-            self._json({"ok": False, "message": "There is no folder to save that file in"}, 404)
-            return
-        ok, saved, message = save_dropped_file(cwd, str(payload.get("name") or ""),
-                                               str(payload.get("data") or ""))
-        if not ok:
-            self._json({"ok": False, "message": message}, 400)
-            return
-        self._json({"ok": True, "path": saved, "message": message})
+        # the message names it where it lies. This is the file that came out of
+        # a browser's downloads, a mail client, the file chooser or a phone,
+        # which hands over the bytes and no path at all — so the panel writes a
+        # copy the session can read and names that. Same gate as a paste, and
+        # for the same reason: it is a write into somebody's checkout, made only
+        # to be named in a message.
+        #
+        # The body is the file itself, not JSON around a base64 copy of it, and
+        # it goes to disk as it arrives. That is what lets it be gigabytes: the
+        # session and the name ride on the query string, where they can be read
+        # before any of the file is.
+        query = parse_qs(urlparse(self.path).query)
+        session_id = (query.get("sessionId") or [""])[0]
+        name = (query.get("name") or [""])[0]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        try:
+            self.connection.settimeout(self.UPLOAD_QUIET_SECONDS)
+        except OSError:
+            pass
+        try:
+            if length > DROP_MAX_BYTES:
+                # Not worth reading to the end to say no to: the page checks the
+                # size before it sends, so this is not a browser being told.
+                self.close_connection = True
+                self._json({"ok": False, "message": f"That file is larger than "
+                                                    f"{size_words(DROP_MAX_BYTES)}"}, 413)
+                return
+            if not config.SAY_ENABLED:
+                self._discard(length)
+                self._json({"ok": False, "message": "Sending is off because the panel is not bound "
+                                                    "to loopback"}, 403)
+                return
+            # The folder is the session's own, and it is never taken from the
+            # request: a live session's cwd, or the folder its kept row carries.
+            session = self._session_by_id(session_id)
+            cwd = str((session or {}).get("cwd") or (kept_rows().get(session_id) or {}).get("cwd") or "")
+            if not cwd:
+                self._discard(length)
+                self._json({"ok": False, "message": "There is no folder to save that file in"}, 404)
+                return
+            body = _Counted(self.rfile)
+            ok, saved, message = save_dropped_file(cwd, name, body, length)
+            if not ok:
+                # Whatever of the body was not read is in the way of the answer —
+                # unless the connection is what failed, and then there is no
+                # more of it to read and nobody left to answer.
+                if body.broken:
+                    self.close_connection = True
+                elif length - body.taken > 0:
+                    self._discard(length - body.taken)
+                self._json({"ok": False, "message": message}, 400)
+                return
+            self._json({"ok": True, "path": saved, "message": message})
+        finally:
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
 
     @route("POST", "/api/owned/mode")
     def _post_owned_mode(self, payload: dict, session_id: str) -> None:

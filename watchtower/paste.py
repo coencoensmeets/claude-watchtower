@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import shutil
 import threading
 import time
 import uuid
@@ -68,23 +69,39 @@ SWEEP_EVERY_SECONDS = 6 * 3600
 SCRATCH_GITIGNORE = "# Written by claude-watchtower: scratch for one message, swept after five days.\n*\n"
 
 # A dropped file that had no path, kept apart from the pictures: what is in the
-# images folder is all thumbnailable and all disposable, and a 30 MB archive
+# images folder is all thumbnailable and all disposable, and a 300 MB recording
 # dragged out of a download is neither. Same parent, same five days, same reason
 # for being under .claude — the session already reads there.
 DROP_DIR_NAME = ".claude/watchtower-files"
-# Larger than a screenshot's ceiling, because this is whatever was downloaded: a
-# PDF, a log, a tarball. Still bounded — the body is held in memory to be
-# decoded, and a drag is not a way to hand the panel a disk image.
-DROP_MAX_BYTES = 32 * 1024 * 1024
+# Far larger than a screenshot's ceiling, because this is whatever was handed
+# over: a PDF, a log, a tarball, a screen recording. It can be, because a file
+# is not held in memory the way a picture is — the request body is the file's
+# own bytes, and they are written to disk a chunk at a time as they arrive. So
+# what bounds it is the disk, not the process: a ceiling here, and a look at how
+# much room is left before the first byte is written.
+DROP_MAX_BYTES = 2 * 1024 * 1024 * 1024
+DROP_CHUNK_BYTES = 1024 * 1024
+# What must still be free once the file is written. A session with a full disk
+# cannot write a transcript, which is a worse thing to have caused than a
+# refused upload.
+DROP_DISK_MARGIN = 256 * 1024 * 1024
 # What a name off the request is allowed to keep. Anything else becomes a dash,
 # so a name can only ever be a name: no separator survives it, and the file it
 # lands as is always inside the folder the panel chose.
 DROP_NAME_SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 DROP_NAME_MAX = 80
-# base64 costs a third on top, and the JSON around it a little more. The bigger
-# of the two ceilings decides it: one ceiling for every POST the panel takes,
-# and the routes say which of theirs was met.
-POST_MAX_BYTES = max(PASTE_MAX_BYTES, DROP_MAX_BYTES) * 4 // 3 + 65536
+# base64 costs a third on top, and the JSON around it a little more. This is the
+# one ceiling for every POST that is read into memory as JSON, and a pasted
+# picture is the biggest of those; a file is streamed and has a ceiling of its
+# own, so it does not raise this one.
+POST_MAX_BYTES = PASTE_MAX_BYTES * 4 // 3 + 65536
+
+
+def size_words(count: int) -> str:
+    """A ceiling, said the way a person would say it."""
+    if count >= 1024 ** 3:
+        return f"{count / 1024 ** 3:g} GB"
+    return f"{count // (1024 * 1024)} MB"
 
 
 def paste_dir(cwd: str) -> Path:
@@ -240,40 +257,81 @@ def safe_drop_name(name: str) -> str:
     return cleaned or "dropped-file"
 
 
-def save_dropped_file(cwd: str, name: str, data: str) -> tuple[bool, str, str]:
-    """Write one dropped file into the session's folder.
+_drop_name_lock = threading.Lock()
+
+
+def save_dropped_file(cwd: str, name: str, stream, length: int) -> tuple[bool, str, str]:
+    """Write one dropped file into the session's folder, as it arrives.
+
+    `stream` is whatever the bytes are read from — the request's own socket, in
+    the panel — and `length` is how many of them were promised. They are copied
+    to disk a chunk at a time, so a gigabyte costs a megabyte of memory, and
+    into a `.part` file that only takes the real name once every byte is there:
+    a session never finds half a video under the name it was told to read.
 
     Returns (ok, path-or-empty, message). Unlike a paste, the kind is not
     checked: what was dropped is what the session is being asked to read, and
     the panel is not the judge of which of somebody's own files are worth
     reading. What it does insist on is the folder and the shape of the name.
+
+    When this returns False before reading, the stream has not been touched;
+    the caller decides what to do with a body nobody wanted.
     """
-    try:
-        raw = base64.b64decode(data, validate=True)
-    except (ValueError, TypeError):
-        return False, "", "That file did not arrive in one piece"
-    if not raw:
+    if length <= 0:
         return False, "", "That file is empty"
-    if len(raw) > DROP_MAX_BYTES:
-        return False, "", f"That file is larger than {DROP_MAX_BYTES // (1024 * 1024)} MB"
+    if length > DROP_MAX_BYTES:
+        return False, "", f"That file is larger than {size_words(DROP_MAX_BYTES)}"
     folder = drop_dir(cwd)
     try:
         prepare_scratch(folder)
     except OSError as error:
         return False, "", f"Could not write into that session's folder — {error}"
     sweep_pastes(folder)
+    try:
+        free = shutil.disk_usage(folder).free
+    except OSError:
+        free = None
+    if free is not None and free < length + DROP_DISK_MARGIN:
+        return False, "", "There is not enough room on the disk for that file"
+    # Not a dotfile, deliberately: the sweep leaves dotfiles alone, and a part
+    # left behind by a panel that was killed mid-upload should be swept.
+    part = folder / f"upload-{uuid.uuid4().hex[:10]}.part"
+    remaining = length
+    try:
+        with part.open("wb") as out:
+            while remaining > 0:
+                try:
+                    chunk = stream.read(min(remaining, DROP_CHUNK_BYTES))
+                except OSError:
+                    # The connection went, or went quiet for longer than the
+                    # panel waits. Either way there is no more file coming.
+                    chunk = b""
+                if not chunk:
+                    break
+                out.write(chunk)
+                remaining -= len(chunk)
+    except OSError as error:
+        part.unlink(missing_ok=True)
+        return False, "", f"Could not write the file — {error}"
+    if remaining:
+        # Stopped part-way: removed in the browser, or the connection dropped.
+        part.unlink(missing_ok=True)
+        return False, "", "That file did not arrive in one piece"
     safe = safe_drop_name(name)
-    path = folder / safe
     # The name it was dropped under, while that name is free — it is the one the
     # message will read best. A second drop of the same name is a second file,
     # never an overwrite: something already in the conversation may be pointing
-    # at the first one.
-    if path.exists():
-        stem, dot, suffix = safe.partition(".")
-        tail = uuid.uuid4().hex[:6]
-        path = folder / (f"{stem}-{tail}{dot}{suffix}" if dot else f"{safe}-{tail}")
-    try:
-        path.write_bytes(raw)
-    except OSError as error:
-        return False, "", f"Could not write the file — {error}"
+    # at the first one. Chosen and taken under a lock, so two uploads of one
+    # name finishing together cannot both find it free.
+    with _drop_name_lock:
+        path = folder / safe
+        if path.exists():
+            stem, dot, suffix = safe.partition(".")
+            tail = uuid.uuid4().hex[:6]
+            path = folder / (f"{stem}-{tail}{dot}{suffix}" if dot else f"{safe}-{tail}")
+        try:
+            part.rename(path)
+        except OSError as error:
+            part.unlink(missing_ok=True)
+            return False, "", f"Could not write the file — {error}"
     return True, str(path), "File saved"
